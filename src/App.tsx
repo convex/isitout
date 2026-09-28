@@ -1,9 +1,5 @@
-import {
-  useAction,
-  useMutation,
-  usePaginatedQuery,
-  useQuery,
-} from "convex/react";
+import { useAction, useMutation, useQuery } from "convex/react";
+import { usePaginatedQuery } from "convex-helpers/react";
 import { Id } from "../convex/_generated/dataModel";
 import { api } from "../convex/_generated/api";
 import {
@@ -19,6 +15,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuRadioGroup,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -46,7 +43,8 @@ const SERVICE_PARAM = "service";
 const TAG_PARAM = "tag";
 const RELEASE_TAGS = ["default", "biz", "staging", "pro"];
 const UNTAGGED = "untagged";
-const TAG_FILTERS = ["all", ...RELEASE_TAGS, UNTAGGED];
+const TAG_OPTIONS = [...RELEASE_TAGS, UNTAGGED];
+const DEFAULT_TAGS = ["default", "biz"];
 
 function readRefFromUrl(): string {
   return new URLSearchParams(window.location.search).get(REF_PARAM) ?? "";
@@ -82,21 +80,34 @@ function writeServiceToUrl(service: string) {
   }
 }
 
-function readTagFromUrl(): string {
-  const tag = new URLSearchParams(window.location.search).get(TAG_PARAM);
-  return tag && TAG_FILTERS.includes(tag) ? tag : "all";
+function readTagsFromUrl(): string[] {
+  const param = new URLSearchParams(window.location.search).get(TAG_PARAM);
+  const tags = new Set(param?.split(","));
+  const selected = TAG_OPTIONS.filter((t) => tags.has(t));
+  return selected.length > 0 ? selected : DEFAULT_TAGS;
 }
 
-function writeTagToUrl(tag: string) {
+function writeTagsToUrl(tags: string[]) {
   const url = new URL(window.location.href);
-  if (tag === "all") {
+  if (sameTags(tags, DEFAULT_TAGS)) {
     url.searchParams.delete(TAG_PARAM);
   } else {
-    url.searchParams.set(TAG_PARAM, tag);
+    url.searchParams.set(TAG_PARAM, tags.join(","));
   }
   if (url.toString() !== window.location.href) {
-    window.history.pushState(null, "", url);
+    window.history.replaceState(null, "", url);
   }
+}
+
+function sameTags(a: string[], b: string[]) {
+  return a.length === b.length && a.every((t) => b.includes(t));
+}
+
+function tagsLabel(tags: string[]) {
+  if (tags.length === TAG_OPTIONS.length) {
+    return "All tags";
+  }
+  return tags.map((t) => (t === UNTAGGED ? "no tag" : t)).join(", ");
 }
 
 function PushTime({ d }: { d: Date }) {
@@ -320,7 +331,11 @@ function EmptyState({ onClearFilters }: { onClearFilters: () => void }) {
 
 function Rows() {
   const [value, setValue] = useState(readServiceFromUrl);
-  const [tag, setTag] = useState(readTagFromUrl);
+  const [tags, setTags] = useState(readTagsFromUrl);
+  const updateTags = (next: string[]) => {
+    setTags(next);
+    writeTagsToUrl(next);
+  };
   const [latestOnly, setLatestOnly] = useState(true);
   const displayLatestOnly = latestOnly && value === "all";
   const [gitShaToCheck, setGitShaToCheck] = useState(readRefFromUrl);
@@ -344,7 +359,7 @@ function Rows() {
     const onPopState = () => {
       setGitShaToCheck(readRefFromUrl());
       setValue(readServiceFromUrl());
-      setTag(readTagFromUrl());
+      setTags(readTagsFromUrl());
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -379,8 +394,7 @@ function Rows() {
   }, [gitShaToCheck, resolveRef]);
   const effectiveSha = resolved?.sha ?? "";
   const serviceToLastPushed = useQuery(api.version_history.services) || [];
-  const releaseTagArg =
-    tag === "all" ? undefined : tag === UNTAGGED ? null : tag;
+  const releaseTagsArg = tags.map((t) => (t === UNTAGGED ? null : t));
   const {
     results: messages,
     status: messagesStatus,
@@ -389,17 +403,18 @@ function Rows() {
     api.version_history.list,
     {
       service: value === "all" ? undefined : value,
-      release_tag: releaseTagArg,
+      release_tags:
+        tags.length === TAG_OPTIONS.length ? undefined : releaseTagsArg,
     },
     { initialNumItems: PAGE_SIZE },
   );
   const latestPushesResult = useQuery(api.version_history.listLatest, {
-    release_tag: releaseTagArg,
+    release_tags: releaseTagsArg,
   });
   const pushesLoading = displayLatestOnly
     ? latestPushesResult === undefined
     : messagesStatus === "LoadingFirstPage";
-  const pushes = displayLatestOnly ? (latestPushesResult ?? []) : messages;
+  const pushes = displayLatestOnly ? latestPushesResult ?? [] : messages;
 
   const handleInputChange: React.ChangeEventHandler<HTMLInputElement> = (
     event,
@@ -482,45 +497,53 @@ function Rows() {
         />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="outline">
-              {tag === "all" ? "All tags" : tag === UNTAGGED ? "No tag" : tag}
-            </Button>
+            <Button variant="outline">{tagsLabel(tags)}</Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuRadioGroup
-              className="w-48"
-              value={tag}
-              onValueChange={(t) => {
-                setTag(t);
-                writeTagToUrl(t);
-              }}
-            >
-              {TAG_FILTERS.map((t) => (
-                <DropdownMenuRadioItem
-                  key={t}
-                  value={t}
-                  className="flex items-center justify-between px-2 cursor-pointer border-2 border-transparent hover:border-primary hover:border-solid"
-                >
-                  <span className="w-5 flex-shrink-0">
-                    <ItemIndicator>
-                      <CheckIcon />
-                    </ItemIndicator>
-                  </span>
-                  <span className="flex-grow">
-                    {t === "all" ? (
-                      "All tags"
-                    ) : (
-                      <ReleaseTagBadge tag={t === UNTAGGED ? undefined : t} />
-                    )}
-                  </span>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
+          <DropdownMenuContent align="start" className="w-48">
+            {TAG_OPTIONS.map((t) => (
+              <CheckboxItem
+                key={t}
+                checked={tags.includes(t)}
+                // Keep the menu open so several tags can be toggled at once.
+                onSelect={(e) => e.preventDefault()}
+                onCheckedChange={(checked) => {
+                  const next = TAG_OPTIONS.filter((o) =>
+                    o === t ? checked : tags.includes(o),
+                  );
+                  if (next.length > 0) {
+                    updateTags(next);
+                  }
+                }}
+                className="flex items-center justify-between px-2 py-1 cursor-pointer outline-none border-2 border-transparent hover:border-primary hover:border-solid"
+              >
+                <span className="w-5 flex-shrink-0">
+                  <ItemIndicator>
+                    <CheckIcon />
+                  </ItemIndicator>
+                </span>
+                <span className="flex-grow">
+                  <ReleaseTagBadge tag={t === UNTAGGED ? undefined : t} />
+                </span>
+              </CheckboxItem>
+            ))}
+            <DropdownMenuSeparator />
+            <div className="flex justify-between px-2 py-1 text-sm">
+              <button
+                className="hover:underline"
+                onClick={() => updateTags(TAG_OPTIONS)}
+              >
+                All
+              </button>
+              <button
+                className="hover:underline"
+                onClick={() => updateTags(DEFAULT_TAGS)}
+              >
+                Reset
+              </button>
+            </div>
           </DropdownMenuContent>
         </DropdownMenu>
-        {resolveError && (
-          <p className="text-sm text-red-600">{resolveError}</p>
-        )}
+        {resolveError && <p className="text-sm text-red-600">{resolveError}</p>}
         {resolving && (
           <div className="flex items-center gap-2 text-sm min-w-0 animate-pulse">
             <span className="w-5 h-5 rounded-full bg-gray-200 flex-shrink-0" />
@@ -528,63 +551,66 @@ function Rows() {
             <span className="h-3 w-64 rounded bg-gray-200" />
           </div>
         )}
-        {!resolving && resolved && (() => {
-          const trailingPr = resolved.title.match(/^(.*?)\s*\(#(\d+)\)\s*$/);
-          const titleWithoutTag = trailingPr ? trailingPr[1] : resolved.title;
-          const linkedPrNumber = resolved.prNumber ?? (trailingPr ? Number(trailingPr[2]) : null);
-          return (
-            <div className="flex items-center gap-2 text-sm min-w-0">
-              {resolved.authorProfileUrl ? (
-                <a
-                  href={resolved.authorProfileUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex items-center gap-2 flex-shrink-0 group"
-                >
-                  {resolved.authorAvatarUrl && (
-                    <img
-                      src={resolved.authorAvatarUrl}
-                      alt={resolved.authorName}
-                      className="w-5 h-5 rounded-full"
-                    />
-                  )}
-                  <span className="font-medium group-hover:underline">
+        {!resolving &&
+          resolved &&
+          (() => {
+            const trailingPr = resolved.title.match(/^(.*?)\s*\(#(\d+)\)\s*$/);
+            const titleWithoutTag = trailingPr ? trailingPr[1] : resolved.title;
+            const linkedPrNumber =
+              resolved.prNumber ?? (trailingPr ? Number(trailingPr[2]) : null);
+            return (
+              <div className="flex items-center gap-2 text-sm min-w-0">
+                {resolved.authorProfileUrl ? (
+                  <a
+                    href={resolved.authorProfileUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center gap-2 flex-shrink-0 group"
+                  >
+                    {resolved.authorAvatarUrl && (
+                      <img
+                        src={resolved.authorAvatarUrl}
+                        alt={resolved.authorName}
+                        className="w-5 h-5 rounded-full"
+                      />
+                    )}
+                    <span className="font-medium group-hover:underline">
+                      {resolved.authorName}
+                    </span>
+                  </a>
+                ) : (
+                  <span className="font-medium flex-shrink-0">
                     {resolved.authorName}
                   </span>
-                </a>
-              ) : (
-                <span className="font-medium flex-shrink-0">
-                  {resolved.authorName}
-                </span>
-              )}
-              <span className="text-gray-600 truncate">
-                <a
-                  href={resolved.htmlUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="hover:underline"
-                >
-                  {titleWithoutTag}
-                </a>
-                {linkedPrNumber && (
-                  <>
-                    {" "}
-                    (
-                    <a
-                      href={`https://github.com/convex/convex/pull/${linkedPrNumber}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-blue-600 hover:underline"
-                    >
-                      #{linkedPrNumber}
-                    </a>
-                    )
-                  </>
                 )}
-              </span>
-            </div>
-          );
-        })()}
+                <span className="text-gray-600 truncate">
+                  <a
+                    href={resolved.htmlUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="hover:underline"
+                  >
+                    {titleWithoutTag}
+                  </a>
+                  {linkedPrNumber && (
+                    <>
+                      {" "}
+                      (
+                      <a
+                        href={`https://github.com/convex/convex/pull/${linkedPrNumber}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-blue-600 hover:underline"
+                      >
+                        #{linkedPrNumber}
+                      </a>
+                      )
+                    </>
+                  )}
+                </span>
+              </div>
+            );
+          })()}
       </div>
       {gitShaToCheck && !resolveError && (
         <>
@@ -630,8 +656,7 @@ function Rows() {
             onClearFilters={() => {
               setValue("all");
               writeServiceToUrl("all");
-              setTag("all");
-              writeTagToUrl("all");
+              updateTags(TAG_OPTIONS);
             }}
           />
         )}
