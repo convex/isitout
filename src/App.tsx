@@ -318,12 +318,12 @@ function Row({
   );
 }
 
-function EmptyState({ onClearFilters }: { onClearFilters: () => void }) {
+function EmptyState({ onResetFilters }: { onResetFilters: () => void }) {
   return (
     <div className="flex flex-col items-center gap-3 py-12 text-sm text-gray-600">
       <p>No pushes match these filters.</p>
-      <Button variant="outline" onClick={onClearFilters}>
-        Clear filters
+      <Button variant="outline" onClick={onResetFilters}>
+        Reset filters
       </Button>
     </div>
   );
@@ -514,7 +514,7 @@ function Rows() {
                     updateTags(next);
                   }
                 }}
-                className="flex items-center justify-between px-2 py-1 cursor-pointer outline-none border-2 border-transparent hover:border-primary hover:border-solid"
+                className="group flex items-center justify-between px-2 py-1 cursor-pointer outline-none border-2 border-transparent hover:border-primary hover:border-solid"
               >
                 <span className="w-5 flex-shrink-0">
                   <ItemIndicator>
@@ -524,6 +524,19 @@ function Rows() {
                 <span className="flex-grow">
                   <ReleaseTagBadge tag={t === UNTAGGED ? undefined : t} />
                 </span>
+                <button
+                  className="text-xs text-gray-500 hover:underline opacity-0 group-hover:opacity-100 group-data-[highlighted]:opacity-100"
+                  // The menu item toggles on pointerup and click, so stop all of
+                  // them to keep "only" from also toggling this tag.
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onPointerUp={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    updateTags([t]);
+                  }}
+                >
+                  only
+                </button>
               </CheckboxItem>
             ))}
             <DropdownMenuSeparator />
@@ -653,10 +666,10 @@ function Rows() {
         ))}
         {!pushesLoading && pushes.length === 0 && (
           <EmptyState
-            onClearFilters={() => {
+            onResetFilters={() => {
               setValue("all");
               writeServiceToUrl("all");
-              updateTags(TAG_OPTIONS);
+              updateTags(DEFAULT_TAGS);
             }}
           />
         )}
