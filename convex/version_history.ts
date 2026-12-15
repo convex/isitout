@@ -4,6 +4,8 @@ import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { Doc, Id } from "./_generated/dataModel";
 import { getAuthUserId } from "@convex-dev/auth/server";
+import { mergedStream, stream } from "convex-helpers/server/stream";
+import schema from "./schema";
 import { UNTAGGED_SERVICES } from "../src/untagged_services";
 
 const expectedSecret = env.ISITOUT_SECRET;
@@ -77,35 +79,49 @@ export const renderedVersionHistoryRow = v.object({
   is_stable: v.boolean(),
 });
 
+// `null` in a tag list selects rows written before release tags were recorded.
+const releaseTags = v.optional(v.array(v.union(v.string(), v.null())));
+
 export const list = query({
   args: {
     service: v.optional(v.string()),
-    // `null` selects rows written before release tags were recorded.
-    release_tag: v.optional(v.union(v.string(), v.null())),
+    release_tags: releaseTags,
     paginationOpts: paginationOptsValidator,
   },
-  handler: async (ctx, { service, release_tag, paginationOpts }) => {
+  handler: async (ctx, { service, release_tags, paginationOpts }) => {
     await checkIdentity(ctx);
-    let q;
-    if (release_tag === undefined) {
-      q = service
-        ? ctx.db
-            .query("version_history")
-            .withIndex("by_service", (q) => q.eq("service", service))
-        : ctx.db.query("version_history");
-    } else {
-      const tag = release_tag ?? undefined;
-      q = service
-        ? ctx.db
-            .query("version_history")
-            .withIndex("by_service_and_release_tag", (q) =>
-              q.eq("service", service).eq("release_tag", tag),
-            )
-        : ctx.db
-            .query("version_history")
-            .withIndex("by_release_tag", (q) => q.eq("release_tag", tag));
+    if (release_tags?.length === 0) {
+      return { page: [], isDone: true, continueCursor: "" };
     }
-    const queryResult = await q.order("desc").paginate(paginationOpts);
+    const db = stream(ctx.db, schema);
+    const pushes =
+      release_tags === undefined
+        ? (service
+            ? db
+                .query("version_history")
+                .withIndex("by_service", (q) => q.eq("service", service))
+            : db.query("version_history")
+          ).order("desc")
+        : mergedStream(
+            release_tags.map((tag) => {
+              const t = tag ?? undefined;
+              return (
+                service
+                  ? db
+                      .query("version_history")
+                      .withIndex("by_service_and_release_tag", (q) =>
+                        q.eq("service", service).eq("release_tag", t),
+                      )
+                  : db
+                      .query("version_history")
+                      .withIndex("by_release_tag", (q) =>
+                        q.eq("release_tag", t),
+                      )
+              ).order("desc");
+            }),
+            ["_creationTime"],
+          );
+    const queryResult = await pushes.paginate(paginationOpts);
     return {
       ...queryResult,
       page: queryResult.page.map(renderVersionHistoryRow),
@@ -155,31 +171,33 @@ export function renderVersionHistoryRow(row: Doc<"version_history">) {
 }
 
 export const listLatest = query({
-  args: {
-    // `null` selects rows written before release tags were recorded.
-    release_tag: v.optional(v.union(v.string(), v.null())),
-  },
+  args: { release_tags: releaseTags },
   returns: v.array(renderedVersionHistoryRow),
-  handler: (ctx, { release_tag }) =>
-    release_tag === undefined
+  handler: (ctx, { release_tags }) =>
+    release_tags === undefined
       ? listLatestPushes(ctx)
-      : listLatestPushesForTag(ctx, release_tag ?? undefined),
+      : listLatestPushesForTags(
+          ctx,
+          release_tags.map((tag) => tag ?? undefined),
+        ),
 });
 
-async function listLatestPushesForTag(
+async function listLatestPushesForTags(
   ctx: QueryCtx,
-  tag: string | undefined,
+  tags: (string | undefined)[],
 ) {
   const services = await listServices(ctx);
   const rows = await Promise.all(
-    Object.keys(services).map((service) =>
-      ctx.db
-        .query("version_history")
-        .withIndex("by_service_and_release_tag", (q) =>
-          q.eq("service", service).eq("release_tag", tag),
-        )
-        .order("desc")
-        .first(),
+    Object.keys(services).flatMap((service) =>
+      tags.map((tag) =>
+        ctx.db
+          .query("version_history")
+          .withIndex("by_service_and_release_tag", (q) =>
+            q.eq("service", service).eq("release_tag", tag),
+          )
+          .order("desc")
+          .first(),
+      ),
     ),
   );
   return rows
